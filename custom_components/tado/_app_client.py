@@ -172,5 +172,12 @@ def exchange_code(pasted: str, verifier: str, state: str) -> str:
         headers={"user-agent": APP_USER_AGENT},
         timeout=30,
     )
-    response.raise_for_status()
+    if not response.ok:
+        # raise_for_status() reports only the status line; include the response
+        # body (e.g. {"error": "invalid_grant"}) so a failed exchange is
+        # diagnosable. Only error responses reach here, never a token.
+        raise requests.HTTPError(
+            f"{response.status_code} from token endpoint: {response.text[:500]}",
+            response=response,
+        )
     return response.json()["refresh_token"]
