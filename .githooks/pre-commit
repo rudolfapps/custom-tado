@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Pre-commit guard: enforce the anon commit identity and block obvious leaks.
+
+Activate once per clone:
+
+    git config core.hooksPath .githooks
+
+Checks, on the staged change:
+  1. The configured commit author email is the repo's allowed noreply address.
+  2. No obviously-identifying or secret content (generic patterns only), plus
+     any exact strings listed in a local, gitignored .githooks/denylist.local.
+
+Bypass in a pinch with `git commit --no-verify` (this only stops accidents).
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ALLOWED_EMAIL = "373827122+rudolfapps@users.noreply.github.com"
+
+# Generic, non-identifying detectors (these embed no personal values).
+PATTERNS = [
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key"),
+    (r"\b[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com)"
+     r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "email address"),
+    (r"/home/[A-Za-z0-9._-]+/", "local home path"),
+    (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b", "GitHub token"),
+    (r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.", "JWT-like token"),
+]
+
+
+def staged_diff() -> str:
+    return subprocess.run(
+        ["git", "diff", "--cached", "--unified=0"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+
+
+def added_lines(diff: str) -> list[str]:
+    return [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+
+
+def main() -> int:
+    problems: list[str] = []
+
+    email = subprocess.run(
+        ["git", "config", "user.email"], capture_output=True, text=True
+    ).stdout.strip()
+    if email != ALLOWED_EMAIL:
+        problems.append(
+            f"commit author email is '{email}', expected '{ALLOWED_EMAIL}'.\n"
+            f"    fix: git config user.email {ALLOWED_EMAIL}"
+        )
+
+    lines = added_lines(staged_diff())
+    blob = "\n".join(lines)
+    for pattern, label in PATTERNS:
+        if re.search(pattern, blob):
+            problems.append(f"staged change contains a {label} (pattern: {pattern})")
+
+    denylist = Path(".githooks/denylist.local")
+    if denylist.exists():
+        terms = [
+            t.strip() for t in denylist.read_text(encoding="utf-8").splitlines()
+            if t.strip() and not t.startswith("#")
+        ]
+        low = blob.lower()
+        for term in terms:
+            if term.lower() in low:
+                problems.append("staged change contains a denylisted local term")
+
+    if problems:
+        sys.stderr.write("\npre-commit blocked this commit:\n")
+        for p in problems:
+            sys.stderr.write(f"  - {p}\n")
+        sys.stderr.write("\nFix the above, or use --no-verify to override.\n\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

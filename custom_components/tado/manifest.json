@@ -13,12 +13,14 @@
       "hostname": "tado*"
     }
   ],
-  "documentation": "https://www.home-assistant.io/integrations/tado",
+  "documentation": "https://github.com/rudolfapps/custom-tado",
   "homekit": {
     "models": ["tado", "AC02"]
   },
   "integration_type": "hub",
   "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/rudolfapps/custom-tado/issues",
   "loggers": ["PyTado"],
-  "requirements": ["python-tado==0.18.16"]
+  "requirements": ["python-tado==0.18.16"],
+  "version": "1.0.0"
 }

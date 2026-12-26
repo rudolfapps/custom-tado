@@ -1,0 +1,24 @@
+# Secrets / local config — NEVER commit
+*.env
+tado.env
+secrets.*
+*.key
+*.pem
+*.p12
+
+# Local-only hook denylist (specific personal strings live here, never committed)
+.githooks/denylist.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

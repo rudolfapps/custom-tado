@@ -1,0 +1,14 @@
+# Copy this to .githooks/denylist.local (which is gitignored) and add the exact
+# strings the pre-commit hook should block from being committed.
+#
+# Put your *specific* identifying values here — they live only on your machine
+# and are never committed, so the forbidden values themselves don't leak.
+#
+# One term per line; blank lines and lines starting with '#' are ignored;
+# matching is case-insensitive substring.
+#
+# Examples (replace with your own):
+# your-real-name
+# your-home-hostname
+# 1234567            # your Tado home id
+# Living Room        # a real zone name

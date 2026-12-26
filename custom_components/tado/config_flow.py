@@ -1,18 +1,26 @@
-"""Config flow for Tado integration."""
+"""Config flow for the Tado app-client fork (Authorization-Code + PKCE login).
 
-import asyncio
+Upstream uses the third-party OAuth client's device-code flow. This fork uses
+the first-party app client, which does not support device-code, so sign-in is
+Authorization-Code + PKCE: we show the user a sign-in link, they log in, the
+browser redirects to a custom-scheme URL carrying the code, and they paste it
+back here. The same flow serves new installs, automatic reauth (token chain
+broken) and the manual "Reconfigure" action.
+"""
+
+from __future__ import annotations
+
 from collections.abc import Mapping
 import logging
-from typing import Any, override
+from typing import Any
 
 import probatio
 from PyTado.exceptions import TadoException
-from PyTado.http import DeviceActivationStatus
 from PyTado.interface import Tado
-from yarl import URL
 
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -20,6 +28,9 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
+# Importing _app_client applies the first-party app-client patch to PyTado.
+from . import _app_client  # noqa: F401
+from ._app_client import APP_USER_AGENT, build_authorize_url, exchange_code
 from .const import (
     CONF_FALLBACK,
     CONF_REFRESH_TOKEN,
@@ -33,147 +44,27 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class TadoConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Tado."""
+    """Handle a config flow for Tado using the app client + PKCE."""
 
     VERSION = 2
-    login_task: asyncio.Task | None = None
-    refresh_token: str | None = None
-    tado: Tado | None = None
-    tado_device_url: str = ""
-    user_code: str = ""
+
+    # Carried across the two parts of the login step (show form -> submit code).
+    _authorize_url: str | None = None
+    _verifier: str | None = None
+    _state: str | None = None
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
-        """Handle reauth on credential failure."""
-        return await self.async_step_reauth_confirm()
-
-    async def async_step_reauth_confirm(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Prepare reauth."""
-        if user_input is None:
-            return self.async_show_form(step_id="reauth_confirm")
-
+        """Automatic reauth (triggered when the token chain breaks)."""
         return await self.async_step_user()
 
-    @override
-    async def async_step_user(
+    async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle users reauth credentials."""
-
-        if self.tado is None:
-            _LOGGER.debug("Initiating device activation")
-            try:
-                self.tado = await self.hass.async_add_executor_job(Tado)
-            except TadoException:
-                _LOGGER.exception("Error while initiating Tado")
-                return self.async_abort(reason="cannot_connect")
-            assert self.tado is not None
-            self.tado_device_url = self.tado.device_verification_url()
-            self.user_code = URL(self.tado_device_url).query["user_code"]
-
-        async def _wait_for_login() -> None:
-            """Wait for the user to login."""
-            assert self.tado is not None
-            _LOGGER.debug("Waiting for device activation")
-            try:
-                await self.hass.async_add_executor_job(self.tado.device_activation)
-            except Exception as ex:
-                ratelimit = await self.hass.async_add_executor_job(
-                    self.tado.rate_limit_info
-                )
-                if ratelimit.get("remaining") == "0":
-                    _LOGGER.error(
-                        "Tado API rate limit reached while"
-                        " waiting for device activation: %s",
-                        ex,
-                    )
-                    raise TadoRateLimitExceeded from ex
-                _LOGGER.exception("Error while waiting for device activation")
-                raise CannotConnect from ex
-
-            if (
-                self.tado.device_activation_status()
-                is not DeviceActivationStatus.COMPLETED
-            ):
-                raise CannotConnect
-
-        _LOGGER.debug("Checking login task")
-        if self.login_task is None:
-            _LOGGER.debug("Creating task for device activation")
-            self.login_task = self.hass.async_create_task(_wait_for_login())
-
-        if self.login_task.done():
-            _LOGGER.debug("Login task is done, checking results")
-            ex = self.login_task.exception()
-            if isinstance(ex, TadoRateLimitExceeded):
-                return self.async_abort(reason="api_rate_limit_reached")
-            if ex:
-                return self.async_show_progress_done(next_step_id="timeout")
-            self.refresh_token = await self.hass.async_add_executor_job(
-                self.tado.get_refresh_token
-            )
-            return self.async_show_progress_done(next_step_id="finish_login")
-
-        return self.async_show_progress(
-            step_id="user",
-            progress_action="wait_for_device",
-            description_placeholders={
-                "url": self.tado_device_url,
-                "code": self.user_code,
-            },
-            progress_task=self.login_task,
-        )
-
-    async def async_step_finish_login(
-        self,
-        user_input: dict[str, Any] | None = None,
-    ) -> ConfigFlowResult:
-        """Handle the finalization of reauth."""
-        _LOGGER.debug("Finalizing reauth")
-        assert self.tado is not None
-        tado_me = await self.hass.async_add_executor_job(self.tado.get_me)
-
-        if "homes" not in tado_me or len(tado_me["homes"]) == 0:
-            return self.async_abort(reason="no_homes")
-
-        home = tado_me["homes"][0]
-        if home.get("generation", "").lower() == "line_x":
-            return self.async_abort(reason="tado_x_unsupported")
-        unique_id = str(home["id"])
-        name = home["name"]
-
-        if self.source != SOURCE_REAUTH:
-            await self.async_set_unique_id(unique_id)
-            self._abort_if_unique_id_configured()
-
-            return self.async_create_entry(
-                title=name,
-                data={CONF_REFRESH_TOKEN: self.refresh_token},
-            )
-
-        self._abort_if_unique_id_mismatch(reason="reauth_account_mismatch")
-        return self.async_update_reload_and_abort(
-            self._get_reauth_entry(),
-            data={CONF_REFRESH_TOKEN: self.refresh_token},
-        )
-
-    async def async_step_timeout(
-        self,
-        user_input: dict[str, Any] | None = None,
-    ) -> ConfigFlowResult:
-        """Handle issues that need transition await from progress step."""
-        if user_input is None:
-            return self.async_show_form(
-                step_id="timeout",
-            )
-        self.login_task = None
-        self.tado = None
+        """Manual 'Reconfigure' from the integration menu: re-run the login."""
         return await self.async_step_user()
 
-    @override
     async def async_step_homekit(
         self, discovery_info: ZeroconfServiceInfo
     ) -> ConfigFlowResult:
@@ -184,15 +75,83 @@ class TadoConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_homekit_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Prepare for Homekit."""
+        """Confirm HomeKit discovery, then start the login."""
         if user_input is None:
             return self.async_show_form(step_id="homekit_confirm")
-
         return await self.async_step_user()
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the PKCE sign-in form and handle the pasted redirect/code."""
+        errors: dict[str, str] = {}
+
+        if user_input is None:
+            (
+                self._authorize_url,
+                self._verifier,
+                self._state,
+            ) = await self.hass.async_add_executor_job(build_authorize_url)
+            return self._login_form()
+
+        try:
+            refresh_token = await self.hass.async_add_executor_job(
+                exchange_code, user_input["code"], self._verifier, self._state
+            )
+        except Exception as err:  # noqa: BLE001 - any failure is shown on the form
+            _LOGGER.warning("Tado PKCE code exchange failed: %s", err)
+            errors["base"] = "could_not_authenticate"
+            return self._login_form(errors)
+
+        def _get_me() -> dict[str, Any]:
+            tado = Tado(saved_refresh_token=refresh_token, user_agent=APP_USER_AGENT)
+            return tado.get_me()
+
+        try:
+            tado_me = await self.hass.async_add_executor_job(_get_me)
+        except TadoException as err:
+            _LOGGER.warning("Tado connection after login failed: %s", err)
+            errors["base"] = "cannot_connect"
+            return self._login_form(errors)
+
+        if "homes" not in tado_me or not tado_me["homes"]:
+            return self.async_abort(reason="no_homes")
+        home = tado_me["homes"][0]
+        if home.get("generation", "").lower() == "line_x":
+            return self.async_abort(reason="tado_x_unsupported")
+
+        await self.async_set_unique_id(str(home["id"]))
+
+        if self.source == SOURCE_REAUTH:
+            self._abort_if_unique_id_mismatch(reason="reauth_account_mismatch")
+            return self.async_update_reload_and_abort(
+                self._get_reauth_entry(),
+                data={CONF_REFRESH_TOKEN: refresh_token},
+            )
+        if self.source == SOURCE_RECONFIGURE:
+            self._abort_if_unique_id_mismatch(reason="reauth_account_mismatch")
+            return self.async_update_reload_and_abort(
+                self._get_reconfigure_entry(),
+                data={CONF_REFRESH_TOKEN: refresh_token},
+            )
+
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(
+            title=home["name"], data={CONF_REFRESH_TOKEN: refresh_token}
+        )
+
+    @callback
+    def _login_form(self, errors: dict[str, str] | None = None) -> ConfigFlowResult:
+        """Render the sign-in form (link + paste box)."""
+        return self.async_show_form(
+            step_id="user",
+            data_schema=probatio.Schema({probatio.Required("code"): str}),
+            description_placeholders={"authorize_url": self._authorize_url or ""},
+            errors=errors or {},
+        )
 
     @staticmethod
     @callback
-    @override
     def async_get_options_flow(
         config_entry: TadoConfigEntry,
     ) -> OptionsFlowHandler:
@@ -223,11 +182,3 @@ class OptionsFlowHandler(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=data_schema)
-
-
-class CannotConnect(Exception):
-    """Error to indicate we cannot connect."""
-
-
-class TadoRateLimitExceeded(Exception):
-    """Error to indicate Tado API rate limit exceeded."""

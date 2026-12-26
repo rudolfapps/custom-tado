@@ -2,26 +2,26 @@
   "config": {
     "abort": {
       "already_configured": "[%key:common::config_flow::abort::already_configured_account%]",
-      "api_rate_limit_reached": "Tado API rate limit reached. Please wait and try again later.",
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "could_not_authenticate": "Could not authenticate with Tado.",
       "no_homes": "There are no homes linked to this Tado account.",
+      "reauth_account_mismatch": "The Tado account you signed in with does not match the one this entry was set up with.",
       "tado_x_unsupported": "Tado X devices are not supported by this integration. Tado X uses a different API that Tado does not allow third parties to access. To use these devices with Home Assistant, set them up via the Matter integration with a Thread border router instead."
     },
-    "progress": {
-      "wait_for_device": "To authenticate, open the following URL and login at Tado:\n{url}\nIf the code is not automatically copied, paste the following code to authorize the integration:\n\n```{code}```\n\n\nThe login attempt will time out after five minutes."
+    "error": {
+      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
+      "could_not_authenticate": "Could not complete sign-in. Make sure you pasted the whole tado:// address (or the code), that it was freshly generated, then try again."
     },
     "step": {
-      "homekit": {
-        "description": "Your device has been discovered and needs to authenticate with Tado. Press `Submit` to start the authentication process.",
+      "homekit_confirm": {
+        "description": "Your device has been discovered and needs to authenticate with Tado. Press `Submit` to start the sign-in process.",
         "title": "Authenticate with Tado"
       },
-      "reauth_confirm": {
-        "description": "You need to reauthenticate with Tado. Press `Submit` to start the authentication process.",
-        "title": "Authenticate with Tado"
-      },
-      "timeout": {
-        "description": "The authentication process timed out. Please try again."
+      "user": {
+        "title": "Sign in to Tado",
+        "description": "**[Open the Tado sign-in page]({authorize_url})** in a desktop browser, then:\n\n1. Before logging in, open DevTools (**Ctrl+Shift+I** / **Cmd+Option+I**) \u2192 **Network** tab \u2192 tick **Preserve log**.\n2. Log in. The browser will try to open a `tado://\u2026` address and show an error or an \u201copen external app?\u201d dialog \u2014 **Cancel** it. (`tado://` never appears in the address bar, which is why we read it from the Network tab.)\n3. In the **Network** list, click the **`authorize`** row (status **302**) \u2192 **Headers** \u2192 **Response Headers** \u2192 copy the **`location`** value (it starts with `tado://oauth2redirect/tado?code=\u2026`).\n4. Paste that whole line below.",
+        "data": {
+          "code": "Pasted tado:// address (or code)"
+        }
       }
     }
   },

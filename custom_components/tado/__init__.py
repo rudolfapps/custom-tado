@@ -8,11 +8,9 @@ import PyTado.exceptions
 from PyTado.interface import Tado
 
 from homeassistant.const import (
-    APPLICATION_NAME,
     CONF_PASSWORD,
     CONF_USERNAME,
     Platform,
-    __version__ as HA_VERSION,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
@@ -23,6 +21,9 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
+# Importing _app_client applies the first-party app-client patch to PyTado.
+from . import _app_client  # noqa: F401
+from ._app_client import APP_USER_AGENT
 from .const import (
     CONF_FALLBACK,
     CONF_REFRESH_TOKEN,
@@ -78,7 +79,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TadoConfigEntry) -> None
         """Create a Tado instance with a previously obtained refresh token."""
         tado = Tado(
             saved_refresh_token=entry.data[CONF_REFRESH_TOKEN],
-            user_agent=f"{APPLICATION_NAME}/{HA_VERSION}",
+            user_agent=APP_USER_AGENT,
         )
         return tado, tado.device_activation_status()
 
@@ -94,6 +95,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: TadoConfigEntry) -> None
         )
 
     _LOGGER.debug("Tado connection established")
+
+    # PyTado rotates the refresh token during the forced refresh it does while
+    # constructing the Tado instance above. Upstream only persists the rotated
+    # token after a successful coordinator cycle, so a failure before then would
+    # strand us on a token Tado has already invalidated (forcing a re-login).
+    # Persist it here, right after construction, to close that window.
+    rotated_token = await hass.async_add_executor_job(tado.get_refresh_token)
+    if rotated_token and rotated_token != entry.data[CONF_REFRESH_TOKEN]:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_REFRESH_TOKEN: rotated_token}
+        )
 
     coordinator = TadoDataUpdateCoordinator(hass, entry, tado)
     await coordinator.async_config_entry_first_refresh()
